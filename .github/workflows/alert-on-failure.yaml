@@ -1,0 +1,91 @@
+name: CI Log Monitor & Slack Alert
+
+on:
+  workflow_run:
+    workflows: 
+      -  Platform Temporal cicd
+    types:
+      - completed
+
+jobs:
+  monitor-logs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.x'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Fetch Logs and Send Slack Alert
+        env:
+          GITHUB_TOKEN: ${{ secrets.TOKEN_GITHUB }}
+          SLACK_WEBHOOK_URL: ${{ secrets.URL_SLACK }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HTML_URL: ${{ github.event.workflow_run.html_url }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          ACTOR: ${{ github.event.workflow_run.actor.login }}
+          ACTOR_URL: https://github.com/${{ github.event.workflow_run.actor.login }}
+        run: |
+          python <<'EOF'
+          import os, requests, re
+
+          GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+          SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL")
+          REPO_OWNER = os.getenv("REPO_OWNER")
+          REPO_NAME = os.getenv("REPO_NAME")
+          RUN_ID = os.getenv("RUN_ID")
+          HTML_URL = os.getenv("HTML_URL")
+          CONCLUSION = os.getenv("CONCLUSION")
+
+          headers = {
+              "Authorization": f"token {GITHUB_TOKEN}",
+              "Accept": "application/vnd.github.v3+json"
+          }
+
+          # keywords to scan for (you can expand this list)
+          SEARCH_TERMS = ["fatal", "no space left on device", "error"]
+
+          def get_workflow_logs(run_id):
+              url = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/actions/runs/{run_id}/logs"
+              resp = requests.get(url, headers=headers, stream=True)
+              resp.raise_for_status()
+              return resp.content.decode("utf-8", errors="ignore")
+
+          def send_slack_alert(message):
+              payload = {"text": message}
+              resp = requests.post(SLACK_WEBHOOK_URL, json=payload)
+              resp.raise_for_status()
+
+          logs = get_workflow_logs(RUN_ID)
+
+          # Look for search terms in logs
+          matched_lines = []
+          for line in logs.splitlines():
+              for term in SEARCH_TERMS:
+                  if term.lower() in line.lower():
+                      matched_lines.append(line)
+                      break
+
+          # Slack message conditions
+          if CONCLUSION == "failure" or matched_lines:
+              error_summary = "\n".join(matched_lines[:5]) if matched_lines else "No explicit error lines found but workflow failed."
+              message = (
+                      f"*🚨 ALERT: GitHub Actions Workflow Failure Detected!* \n"
+                      f"```"
+                      f"Repo: {REPO_OWNER}/{REPO_NAME}\n"
+                      f"Run: {HTML_URL}\n"
+                      f"Conclusion: {CONCLUSION}\n"
+                      f"Triggered by: {ACTOR}\n\n"
+                      f"Matching Errors:\n{error_summary}"
+                      f"```"
+                  )
+              send_slack_alert(message)
+              print("Slack alert sent.")
+          else:
+              print("No errors detected and workflow succeeded.")
+          EOF

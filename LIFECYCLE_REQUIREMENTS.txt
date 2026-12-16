@@ -1,0 +1,33 @@
+# New dependencies for Employee Lifecycle Automation
+# Add these to your existing requirements.txt
+
+# FastAPI and web server
+fastapi>=0.104.0
+uvicorn>=0.24.0
+
+# Async HTTP client (used by all services)
+aiohttp>=3.9.0
+
+# Data validation
+pydantic>=2.0.0
+pydantic-settings>=2.0.0
+
+# Temporal (already in requirements.txt, ensure minimum version)
+# temporalio>=1.11.1
+
+# Testing
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+pytest-mock>=3.12.0
+
+# Development
+python-dotenv>=1.0.0
+
+# Note: Your existing requirements.txt likely already has:
+# - temporalio>=1.11.1
+# - aiohttp>=3.9.4
+# - pydantic>=2.0.0
+# - python-dotenv>=1.0.0
+# 
+# This file highlights the key dependencies needed.
+# Merge these with your existing requirements.txt

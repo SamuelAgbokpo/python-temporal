@@ -1,0 +1,119 @@
+name: Platform Temporal cicd
+
+on:
+  push:
+    branches:
+      - prod
+
+env:
+  AWS_REGION: us-east-2
+  DEPLOY_PATH: /home/ubuntu/platform-temporal
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m venv venv
+          source venv/bin/activate
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy Application via SSM
+        shell: bash
+        run: |
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${{ secrets.PROD_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy Platform Temporal Production" \
+            --parameters 'commands=[
+                  "set -x",
+                  "export HOME=/home/ubuntu",
+                  "echo STEP 1",
+                  "cd /home/ubuntu/platform-temporal",
+                  "echo STEP 2",
+                  "git config --global --add safe.directory /home/ubuntu/platform-temporal",
+                  "echo STEP 3",
+                  "git pull https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/infostrategytech/platform-temporal.git prod",
+                  "echo STEP 4",
+                  ". venv/bin/activate",
+                  "echo STEP 5",
+                  "pip install -r requirements.txt",
+                  "echo STEP 6",
+                  "sudo systemctl stop platform-worker.service",
+                  "sudo systemctl stop customer-support-roster-worker.service",
+                  "echo STEP 7",
+                  "sudo systemctl start platform-worker.service",
+                  "sudo systemctl start customer-support-roster-worker.service",
+                  "echo STEP 8",
+                  "python start_workflow.py",
+                  "echo STEP 9",
+                  "sleep 5",
+                  "echo STEP 10",
+                  "sudo systemctl status platform-worker.service",
+                  "sudo systemctl status customer-support-roster-worker.service"
+                ]' \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "Command ID: $COMMAND_ID"
+
+          for i in $(seq 1 30); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "${{ secrets.PROD_INSTANCE_ID }}" \
+              --query "Status" \
+              --output text)
+
+            echo "Current Status: $STATUS"
+
+            if [ "$STATUS" = "Success" ]; then
+              echo "Deployment successful"
+
+              aws ssm get-command-invocation \
+                --command-id "$COMMAND_ID" \
+                --instance-id "${{ secrets.PROD_INSTANCE_ID }}" \
+                --query "StandardOutputContent" \
+                --output text
+
+              exit 0
+            fi
+
+            if [ "$STATUS" = "Failed" ] || \
+               [ "$STATUS" = "Cancelled" ] || \
+               [ "$STATUS" = "TimedOut" ]; then
+
+              echo "Deployment failed"
+
+              aws ssm get-command-invocation \
+                --command-id "$COMMAND_ID" \
+                --instance-id "${{ secrets.PROD_INSTANCE_ID }}"
+
+              exit 1
+            fi
+
+            sleep 10
+          done
+
+          echo "Timed out waiting for deployment"
+          exit 1
